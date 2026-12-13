@@ -1,0 +1,106 @@
+{
+  "info": {
+    "name": "CineLock API (Tema A - Tiket Bioskop)",
+    "description": "Koleksi Postman untuk menguji seluruh endpoint CineLock: Auth, Admin CRUD, Denah Kursi, Hold 10 Menit, Pembayaran, dan Tiket.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8000" },
+    { "key": "token", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Auth - Login Admin",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/auth/login",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"admin@cinelock.id\",\n  \"password\": \"admin123\"\n}"
+        }
+      }
+    },
+    {
+      "name": "Auth - Login Penonton (Budi)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/auth/login",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"budi@cinelock.id\",\n  \"password\": \"budi123\"\n}"
+        }
+      }
+    },
+    {
+      "name": "Public - List Showtimes",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/showtimes"
+      }
+    },
+    {
+      "name": "Viewer - Get Seat Map",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/showtimes/1/seats"
+      }
+    },
+    {
+      "name": "Viewer - Hold Seats (10 Menit)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" }
+        ],
+        "url": "{{baseUrl}}/api/bookings/hold",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"showtime_id\": 1,\n  \"seat_ids\": [1]\n}"
+        }
+      }
+    },
+    {
+      "name": "Viewer - Pay Booking",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/bookings/1/pay"
+      }
+    },
+    {
+      "name": "Viewer - My Tickets",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/bookings/me"
+      }
+    },
+    {
+      "name": "Admin - Create Movie",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" }
+        ],
+        "url": "{{baseUrl}}/api/movies",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Avatar: Fire and Ash\",\n  \"genre\": \"Sci-Fi\",\n  \"duration_minutes\": 180,\n  \"rating\": \"PG-13\",\n  \"synopsis\": \"Petualangan baru di Pandora.\"\n}"
+        }
+      }
+    },
+    {
+      "name": "Admin - All Bookings",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/admin/bookings"
+      }
+    }
+  ]
+}

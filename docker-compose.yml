@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cinelock-postgres
+    environment:
+      POSTGRES_DB: cinelock
+      POSTGRES_USER: cinelock
+      POSTGRES_PASSWORD: cinelock_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cinelock -d cinelock"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: cinelock-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cinelock-backend
+    environment:
+      DATABASE_URL: postgresql://cinelock:cinelock_dev_password@postgres:5432/cinelock
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: cinelock-local-docker-jwt-secret-key-2026
+      HOLD_DURATION_MINUTES: "10"
+      RATE_LIMIT_PER_MINUTE: "120"
+      CORS_ORIGINS: http://localhost:3000,http://localhost:5173
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: http://localhost:8000
+    container_name: cinelock-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
