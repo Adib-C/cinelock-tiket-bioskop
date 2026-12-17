@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "CineLock API (Tema A - Tiket Bioskop)",
-    "description": "Koleksi Postman untuk menguji seluruh endpoint CineLock: Auth, Admin CRUD, Denah Kursi, Hold 10 Menit, Pembayaran, dan Tiket.",
+    "description": "Koleksi Postman untuk menguji seluruh endpoint CineLock: Auth, Admin CRUD (Create/Update/Delete), Denah Kursi, Hold 10 Menit, Pembayaran Idempotent, Pembatalan, dan Tiket.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -34,7 +34,7 @@
       }
     },
     {
-      "name": "Public - List Showtimes",
+      "name": "Public - List Showtimes (Cached)",
       "request": {
         "method": "GET",
         "url": "{{baseUrl}}/api/showtimes"
@@ -64,11 +64,19 @@
       }
     },
     {
-      "name": "Viewer - Pay Booking",
+      "name": "Viewer - Pay Booking (Idempotent)",
       "request": {
         "method": "POST",
         "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
         "url": "{{baseUrl}}/api/bookings/1/pay"
+      }
+    },
+    {
+      "name": "Viewer - Cancel Booking",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/bookings/1/cancel"
       }
     },
     {
@@ -91,6 +99,51 @@
         "body": {
           "mode": "raw",
           "raw": "{\n  \"title\": \"Avatar: Fire and Ash\",\n  \"genre\": \"Sci-Fi\",\n  \"duration_minutes\": 180,\n  \"rating\": \"PG-13\",\n  \"synopsis\": \"Petualangan baru di Pandora.\"\n}"
+        }
+      }
+    },
+    {
+      "name": "Admin - Update Movie",
+      "request": {
+        "method": "PUT",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" }
+        ],
+        "url": "{{baseUrl}}/api/movies/1",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Interstellar: Beyond Horizon (IMAX)\",\n  \"genre\": \"Sci-Fi / Adventure\",\n  \"duration_minutes\": 169,\n  \"rating\": \"PG-13\",\n  \"synopsis\": \"Versi remastered IMAX.\"\n}"
+        }
+      }
+    },
+    {
+      "name": "Admin - Update Studio",
+      "request": {
+        "method": "PUT",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" }
+        ],
+        "url": "{{baseUrl}}/api/studios/1",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Studio 1 - IMAX Laser\"\n}"
+        }
+      }
+    },
+    {
+      "name": "Admin - Update Showtime",
+      "request": {
+        "method": "PUT",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" }
+        ],
+        "url": "{{baseUrl}}/api/showtimes/1",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start_time\": \"2026-12-25T19:00:00Z\",\n  \"price\": 70000\n}"
         }
       }
     },
