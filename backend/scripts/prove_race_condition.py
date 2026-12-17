@@ -1,24 +1,34 @@
 """
 Standalone live race-condition proof script for CineLock.
+Uses threading.Barrier(2) to guarantee both concurrent requests fire at the exact same instant.
 Usage:
     python scripts/prove_race_condition.py --base-url http://localhost:8000
 """
 
 import argparse
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
 
 def login(base_url: str, email: str, password: str) -> str:
-    r = httpx.post(f"{base_url}/api/auth/login", json={"email": email, "password": password}, timeout=10)
+    r = httpx.post(
+        f"{base_url}/api/auth/login",
+        json={"email": email, "password": password},
+        timeout=10,
+    )
     r.raise_for_status()
     return r.json()["access_token"]
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Prove concurrent seat-booking protection against a live CineLock server.")
-    parser.add_argument("--base-url", default="http://localhost:8000", help="Backend API base URL")
+    parser = argparse.ArgumentParser(
+        description="Prove concurrent seat-booking protection against a live CineLock server."
+    )
+    parser.add_argument(
+        "--base-url", default="http://localhost:8000", help="Backend API base URL"
+    )
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
 
@@ -40,16 +50,19 @@ def main():
 
     seat = available[0]
     print(f"Target Showtime ID: {showtime_id} | Target Seat: {seat['seat_code']} (ID: {seat['id']})")
-    print("Mengirim 2 request HOLD bersamaan dari Budi dan Siti...\n")
+    print("Menyelaraskan 2 thread dengan Barrier(2), lalu mengirim request HOLD bersamaan...\n")
+
+    start_barrier = threading.Barrier(2)
 
     def send_hold(name: str, token: str):
-        resp = httpx.post(
-            f"{base}/api/bookings/hold",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"showtime_id": showtime_id, "seat_ids": [seat["id"]]},
-            timeout=10,
-        )
-        return name, resp.status_code, resp.json()
+        with httpx.Client(timeout=10) as client:
+            start_barrier.wait()
+            resp = client.post(
+                f"{base}/api/bookings/hold",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"showtime_id": showtime_id, "seat_ids": [seat["id"]]},
+            )
+            return name, resp.status_code, resp.json()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         f_budi = pool.submit(send_hold, "Budi", budi_token)

@@ -7,19 +7,62 @@ on:
     branches: [main]
 
 jobs:
-  backend-tests:
+  backend-tests-sqlite:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Python 3.11
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - name: Install backend dependencies
         working-directory: backend
         run: pip install -r requirements.txt
-      - name: Run RBAC, Concurrency & Expiration Tests
+      - name: Run Full Test Suite (SQLite Mode)
         working-directory: backend
+        run: PYTHONPATH=. pytest -v
+
+  backend-tests-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: cinelock_ci
+          POSTGRES_USER: cinelock_ci
+          POSTGRES_PASSWORD: ci_ephemeral_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U cinelock_ci -d cinelock_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        working-directory: backend
+        run: pip install -r requirements.txt
+      - name: Run Full Test Suite (PostgreSQL 16 + Redis 7 Mode)
+        working-directory: backend
+        env:
+          APP_ENV: development
+          DATABASE_URL: postgresql://cinelock_ci:ci_ephemeral_password@127.0.0.1:5432/cinelock_ci
+          REDIS_URL: redis://127.0.0.1:6379/0
+          RATE_LIMIT_PER_MINUTE: "1000"
         run: PYTHONPATH=. pytest -v
 
   frontend-build:
