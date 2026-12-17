@@ -73,16 +73,22 @@ export const api = {
   getMovies: () => request('/api/movies'),
   createMovie: (payload) =>
     request('/api/movies', { method: 'POST', body: JSON.stringify(payload) }),
+  updateMovie: (id, payload) =>
+    request(`/api/movies/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteMovie: (id) => request(`/api/movies/${id}`, { method: 'DELETE' }),
 
   getStudios: () => request('/api/studios'),
   createStudio: (payload) =>
     request('/api/studios', { method: 'POST', body: JSON.stringify(payload) }),
+  updateStudio: (id, payload) =>
+    request(`/api/studios/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteStudio: (id) => request(`/api/studios/${id}`, { method: 'DELETE' }),
 
   getShowtimes: () => request('/api/showtimes'),
   createShowtime: (payload) =>
     request('/api/showtimes', { method: 'POST', body: JSON.stringify(payload) }),
+  updateShowtime: (id, payload) =>
+    request(`/api/showtimes/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteShowtime: (id) => request(`/api/showtimes/${id}`, { method: 'DELETE' }),
 
   getShowtimeSeats: (showtimeId) => request(`/api/showtimes/${showtimeId}/seats`),
