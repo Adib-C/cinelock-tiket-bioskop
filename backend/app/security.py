@@ -71,6 +71,9 @@ def decode_access_token(token: str) -> dict[str, Any]:
     if len(parts) != 3:
         raise ValueError("Invalid token format")
     header_b64, payload_b64, sig_b64 = parts
+    header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
+    if header.get("alg") != "HS256" or header.get("typ") != "JWT":
+        raise ValueError("Unsupported JWT header or algorithm")
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
     expected_sig = hmac.new(
         settings.JWT_SECRET.encode("utf-8"), signing_input, hashlib.sha256

@@ -26,8 +26,8 @@ CREATE TABLE IF NOT EXISTS movies (
 CREATE TABLE IF NOT EXISTS studios (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
-    rows_count INTEGER NOT NULL CHECK (rows_count BETWEEN 1 AND 20),
-    cols_count INTEGER NOT NULL CHECK (cols_count BETWEEN 1 AND 20),
+    rows_count INTEGER NOT NULL CHECK (rows_count BETWEEN 1 AND 12),
+    cols_count INTEGER NOT NULL CHECK (cols_count BETWEEN 1 AND 16),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 

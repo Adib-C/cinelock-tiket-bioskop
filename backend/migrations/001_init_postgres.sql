@@ -24,8 +24,8 @@ CREATE TABLE IF NOT EXISTS movies (
 CREATE TABLE IF NOT EXISTS studios (
     id SERIAL PRIMARY KEY,
     name VARCHAR(100) NOT NULL UNIQUE,
-    rows_count INTEGER NOT NULL CHECK (rows_count BETWEEN 1 AND 20),
-    cols_count INTEGER NOT NULL CHECK (cols_count BETWEEN 1 AND 20),
+    rows_count INTEGER NOT NULL CHECK (rows_count BETWEEN 1 AND 12),
+    cols_count INTEGER NOT NULL CHECK (cols_count BETWEEN 1 AND 16),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

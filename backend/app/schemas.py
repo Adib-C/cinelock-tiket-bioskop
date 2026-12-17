@@ -35,9 +35,22 @@ class StudioCreate(BaseModel):
     cols_count: int = Field(..., ge=1, le=16)
 
 
+class StudioUpdate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+
+
 class ShowtimeCreate(BaseModel):
     movie_id: int = Field(..., gt=0)
     studio_id: int = Field(..., gt=0)
+    start_time: str = Field(
+        ...,
+        description="ISO-8601 timestamp, e.g. 2026-12-20T19:00:00Z",
+        min_length=10,
+    )
+    price: int = Field(..., gt=0, le=10_000_000)
+
+
+class ShowtimeUpdate(BaseModel):
     start_time: str = Field(
         ...,
         description="ISO-8601 timestamp, e.g. 2026-12-20T19:00:00Z",

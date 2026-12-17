@@ -1,10 +1,11 @@
 import asyncio
 import contextlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.cache import cache
 from app.config import settings
 from app.database import DatabaseIntegrityError, get_db_transaction
 from app.rate_limit import RateLimitMiddleware
@@ -14,7 +15,9 @@ from app.schemas import (
     MovieCreate,
     RegisterRequest,
     ShowtimeCreate,
+    ShowtimeUpdate,
     StudioCreate,
+    StudioUpdate,
 )
 from app.security import (
     create_access_token,
@@ -25,6 +28,9 @@ from app.security import (
 )
 from app.seed import _generate_studio_seats, seed_database
 from app.services.booking_service import (
+    _parse_iso,
+    _to_iso,
+    _utc_now,
     cancel_booking,
     get_showtime_seat_map,
     hold_seats,
@@ -33,12 +39,64 @@ from app.services.booking_service import (
     sweep_expired_bookings_global,
 )
 
+TURNOVER_BUFFER_MINUTES = 15
+
+
+def _parse_and_validate_future_time(raw_iso: str) -> datetime:
+    try:
+        parsed = _parse_iso(raw_iso)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Format start_time harus ISO-8601 yang valid (mis. 2026-12-20T19:00:00Z).",
+        )
+    if parsed <= _utc_now():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Waktu tayang harus berada di masa depan.",
+        )
+    return parsed
+
+
+def _check_studio_schedule_conflict(
+    cur,
+    studio_id: int,
+    new_start: datetime,
+    new_duration_minutes: int,
+    exclude_showtime_id: int | None = None,
+) -> None:
+    new_end = new_start + timedelta(minutes=new_duration_minutes + TURNOVER_BUFFER_MINUTES)
+    sql = """
+        SELECT st.id, st.start_time, m.title AS movie_title, m.duration_minutes
+        FROM showtimes st
+        JOIN movies m ON m.id = st.movie_id
+        WHERE st.studio_id = %s
+    """
+    params: list = [studio_id]
+    if exclude_showtime_id is not None:
+        sql += " AND st.id != %s"
+        params.append(exclude_showtime_id)
+    cur.execute(sql, params)
+    for row in cur.fetchall():
+        existing_start = _parse_iso(row["start_time"])
+        existing_end = existing_start + timedelta(
+            minutes=int(row["duration_minutes"]) + TURNOVER_BUFFER_MINUTES
+        )
+        if new_start < existing_end and existing_start < new_end:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Jadwal bentrok dengan film '{row['movie_title']}' di studio yang sama "
+                    f"(termasuk jeda pembersihan studio {TURNOVER_BUFFER_MINUTES} menit)."
+                ),
+            )
+
 
 async def _expiration_sweeper():
     """Periodic background sweeper to release expired 10-minute holds."""
     while True:
         try:
-            sweep_expired_bookings_global()
+            await asyncio.to_thread(sweep_expired_bookings_global)
         except Exception:
             pass
         await asyncio.sleep(30)
@@ -61,13 +119,16 @@ app = FastAPI(
     description=(
         "REST API untuk Tema A (Tiket Bioskop: Kursi Rebutan & Hold 10 Menit). "
         "Dilengkapi autentikasi JWT berbasis role (ADMIN & VIEWER), "
-        "pessimistic locking + partial unique index untuk mencegah double-booking, "
-        "dan pelepasan kursi otomatis setelah 10 menit."
+        "per-(showtime, seat) advisory locking + partial unique index untuk mencegah double-booking, "
+        "Redis caching & sliding-window rate limiting, dan pelepasan kursi otomatis setelah 10 menit."
     ),
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
+# Register RateLimitMiddleware BEFORE CORSMiddleware so CORSMiddleware is outermost.
+# This ensures even HTTP 429 responses include valid Access-Control-Allow-Origin headers.
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -75,7 +136,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(RateLimitMiddleware)
 
 
 @app.get("/health", tags=["System"])
@@ -84,7 +144,7 @@ def health_check():
         "status": "ok",
         "service": settings.APP_NAME,
         "hold_duration_minutes": settings.HOLD_DURATION_MINUTES,
-        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "timestamp": _to_iso(_utc_now()),
     }
 
 
@@ -150,9 +210,14 @@ def get_me(user=Depends(get_current_user)):
 
 @app.get("/api/movies", tags=["Movies"])
 def list_movies():
-    with get_db_transaction() as cur:
+    cached = cache.get_json("movies:all")
+    if cached is not None:
+        return {"movies": cached}
+    with get_db_transaction(immediate_write=False) as cur:
         cur.execute("SELECT * FROM movies ORDER BY id ASC")
-        return {"movies": cur.fetchall()}
+        movies = cur.fetchall()
+    cache.set_json("movies:all", movies, ttl_seconds=60)
+    return {"movies": movies}
 
 
 @app.post("/api/movies", status_code=status.HTTP_201_CREATED, tags=["Admin - Movies"])
@@ -173,7 +238,9 @@ def create_movie(payload: MovieCreate, _admin=Depends(require_admin)):
                 payload.poster_color.strip(),
             ),
         )
-        return {"movie": cur.fetchone()}
+        movie = cur.fetchone()
+    cache.invalidate_movies()
+    return {"movie": movie}
 
 
 @app.put("/api/movies/{movie_id}", tags=["Admin - Movies"])
@@ -199,15 +266,33 @@ def update_movie(movie_id: int, payload: MovieCreate, _admin=Depends(require_adm
         movie = cur.fetchone()
         if not movie:
             raise HTTPException(status_code=404, detail="Film tidak ditemukan.")
-        return {"movie": movie}
+    cache.invalidate_movies()
+    return {"movie": movie}
 
 
 @app.delete("/api/movies/{movie_id}", tags=["Admin - Movies"])
 def delete_movie(movie_id: int, _admin=Depends(require_admin)):
+    now_iso = _to_iso(_utc_now())
     with get_db_transaction(immediate_write=True) as cur:
+        cur.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM bookings b
+            JOIN showtimes st ON st.id = b.showtime_id
+            WHERE st.movie_id = %s
+              AND (b.status = 'PAID' OR (b.status = 'PENDING' AND b.expires_at > %s))
+            """,
+            (movie_id, now_iso),
+        )
+        if int(cur.fetchone()["cnt"]) > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Film tidak dapat dihapus karena masih memiliki tiket lunas atau pesanan aktif.",
+            )
         cur.execute("DELETE FROM movies WHERE id = %s", (movie_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Film tidak ditemukan.")
+    cache.invalidate_movies()
     return {"message": "Film berhasil dihapus."}
 
 
@@ -216,7 +301,7 @@ def delete_movie(movie_id: int, _admin=Depends(require_admin)):
 
 @app.get("/api/studios", tags=["Studios"])
 def list_studios():
-    with get_db_transaction() as cur:
+    with get_db_transaction(immediate_write=False) as cur:
         cur.execute(
             """
             SELECT s.*, (s.rows_count * s.cols_count) AS capacity
@@ -250,12 +335,54 @@ def create_studio(payload: StudioCreate, _admin=Depends(require_admin)):
         )
 
 
+@app.put("/api/studios/{studio_id}", tags=["Admin - Studios"])
+def update_studio(studio_id: int, payload: StudioUpdate, _admin=Depends(require_admin)):
+    try:
+        with get_db_transaction(immediate_write=True) as cur:
+            cur.execute(
+                """
+                UPDATE studios
+                SET name = %s
+                WHERE id = %s
+                RETURNING *, (rows_count * cols_count) AS capacity
+                """,
+                (payload.name.strip(), studio_id),
+            )
+            studio = cur.fetchone()
+            if not studio:
+                raise HTTPException(status_code=404, detail="Studio tidak ditemukan.")
+        cache.invalidate_showtimes()
+        return {"studio": studio}
+    except DatabaseIntegrityError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Nama studio sudah digunakan. Pilih nama studio lain.",
+        )
+
+
 @app.delete("/api/studios/{studio_id}", tags=["Admin - Studios"])
 def delete_studio(studio_id: int, _admin=Depends(require_admin)):
+    now_iso = _to_iso(_utc_now())
     with get_db_transaction(immediate_write=True) as cur:
+        cur.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM bookings b
+            JOIN showtimes st ON st.id = b.showtime_id
+            WHERE st.studio_id = %s
+              AND (b.status = 'PAID' OR (b.status = 'PENDING' AND b.expires_at > %s))
+            """,
+            (studio_id, now_iso),
+        )
+        if int(cur.fetchone()["cnt"]) > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Studio tidak dapat dihapus karena masih memiliki tiket lunas atau pesanan aktif.",
+            )
         cur.execute("DELETE FROM studios WHERE id = %s", (studio_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Studio tidak ditemukan.")
+    cache.invalidate_showtimes()
     return {"message": "Studio berhasil dihapus."}
 
 
@@ -264,69 +391,142 @@ def delete_studio(studio_id: int, _admin=Depends(require_admin)):
 
 @app.get("/api/showtimes", tags=["Showtimes"])
 def list_showtimes(movie_id: int | None = None):
-    with get_db_transaction(immediate_write=True) as cur:
-        sweep_sql_needed = True
-        if sweep_sql_needed:
-            from app.services.booking_service import release_expired_bookings
-            release_expired_bookings(cur)
+    cache_key = f"showtimes:movie={movie_id if movie_id is not None else 'all'}"
+    cached = cache.get_json(cache_key)
+    if cached is not None:
+        return {"showtimes": cached}
 
+    now_iso = _to_iso(_utc_now())
+    with get_db_transaction(immediate_write=False) as cur:
         query = """
             SELECT st.id, st.movie_id, st.studio_id, st.start_time, st.price,
                    m.title AS movie_title, m.genre, m.duration_minutes, m.rating, m.poster_color,
                    s.name AS studio_name, (s.rows_count * s.cols_count) AS total_seats,
                    (
-                       SELECT COUNT(*) FROM booking_seats bs
-                       WHERE bs.showtime_id = st.id AND bs.status IN ('HELD', 'BOOKED')
+                       SELECT COUNT(*)
+                       FROM booking_seats bs
+                       JOIN bookings b ON b.id = bs.booking_id
+                       WHERE bs.showtime_id = st.id
+                         AND (
+                             bs.status = 'BOOKED'
+                             OR (bs.status = 'HELD' AND b.expires_at > %s)
+                         )
                    ) AS occupied_seats
             FROM showtimes st
             JOIN movies m ON m.id = st.movie_id
             JOIN studios s ON s.id = st.studio_id
         """
-        params = []
+        params: list = [now_iso]
         if movie_id is not None:
             query += " WHERE st.movie_id = %s"
             params.append(movie_id)
         query += " ORDER BY st.start_time ASC"
-        cur.execute(query, params if params else None)
+        cur.execute(query, params)
         rows = cur.fetchall()
         for r in rows:
+            r["start_time"] = _to_iso(_parse_iso(r["start_time"]))
             r["available_seats"] = max(0, int(r["total_seats"]) - int(r["occupied_seats"]))
-        return {"showtimes": rows}
+    cache.set_json(cache_key, rows, ttl_seconds=10)
+    return {"showtimes": rows}
 
 
 @app.post("/api/showtimes", status_code=status.HTTP_201_CREATED, tags=["Admin - Showtimes"])
 def create_showtime(payload: ShowtimeCreate, _admin=Depends(require_admin)):
-    try:
-        datetime.fromisoformat(payload.start_time.replace("Z", "+00:00"))
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Format start_time harus ISO-8601 yang valid (mis. 2026-12-20T19:00:00Z).",
-        )
+    parsed_start = _parse_and_validate_future_time(payload.start_time)
+    normalized_start = _to_iso(parsed_start)
+
     with get_db_transaction(immediate_write=True) as cur:
-        cur.execute("SELECT id FROM movies WHERE id = %s", (payload.movie_id,))
-        if not cur.fetchone():
+        cur.execute("SELECT id, duration_minutes FROM movies WHERE id = %s", (payload.movie_id,))
+        movie = cur.fetchone()
+        if not movie:
             raise HTTPException(status_code=404, detail="Film tidak ditemukan.")
         cur.execute("SELECT id FROM studios WHERE id = %s", (payload.studio_id,))
         if not cur.fetchone():
             raise HTTPException(status_code=404, detail="Studio tidak ditemukan.")
+
+        _check_studio_schedule_conflict(
+            cur,
+            studio_id=payload.studio_id,
+            new_start=parsed_start,
+            new_duration_minutes=int(movie["duration_minutes"]),
+        )
+
         cur.execute(
             """
             INSERT INTO showtimes (movie_id, studio_id, start_time, price)
             VALUES (%s, %s, %s, %s)
             RETURNING *
             """,
-            (payload.movie_id, payload.studio_id, payload.start_time, payload.price),
+            (payload.movie_id, payload.studio_id, normalized_start, payload.price),
         )
-        return {"showtime": cur.fetchone()}
+        showtime = cur.fetchone()
+    cache.invalidate_showtimes()
+    return {"showtime": showtime}
+
+
+@app.put("/api/showtimes/{showtime_id}", tags=["Admin - Showtimes"])
+def update_showtime(showtime_id: int, payload: ShowtimeUpdate, _admin=Depends(require_admin)):
+    parsed_start = _parse_and_validate_future_time(payload.start_time)
+    normalized_start = _to_iso(parsed_start)
+
+    with get_db_transaction(immediate_write=True) as cur:
+        cur.execute(
+            """
+            SELECT st.id, st.studio_id, m.duration_minutes
+            FROM showtimes st
+            JOIN movies m ON m.id = st.movie_id
+            WHERE st.id = %s
+            """,
+            (showtime_id,),
+        )
+        existing = cur.fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Jadwal tayang tidak ditemukan.")
+
+        _check_studio_schedule_conflict(
+            cur,
+            studio_id=existing["studio_id"],
+            new_start=parsed_start,
+            new_duration_minutes=int(existing["duration_minutes"]),
+            exclude_showtime_id=showtime_id,
+        )
+
+        cur.execute(
+            """
+            UPDATE showtimes
+            SET start_time = %s, price = %s
+            WHERE id = %s
+            RETURNING *
+            """,
+            (normalized_start, payload.price, showtime_id),
+        )
+        showtime = cur.fetchone()
+    cache.invalidate_showtimes()
+    return {"showtime": showtime}
 
 
 @app.delete("/api/showtimes/{showtime_id}", tags=["Admin - Showtimes"])
 def delete_showtime(showtime_id: int, _admin=Depends(require_admin)):
+    now_iso = _to_iso(_utc_now())
     with get_db_transaction(immediate_write=True) as cur:
+        cur.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM bookings
+            WHERE showtime_id = %s
+              AND (status = 'PAID' OR (status = 'PENDING' AND expires_at > %s))
+            """,
+            (showtime_id, now_iso),
+        )
+        if int(cur.fetchone()["cnt"]) > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Jadwal tayang tidak dapat dihapus karena masih memiliki tiket lunas atau pesanan aktif.",
+            )
         cur.execute("DELETE FROM showtimes WHERE id = %s", (showtime_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Jadwal tayang tidak ditemukan.")
+    cache.invalidate_showtimes()
     return {"message": "Jadwal tayang berhasil dihapus."}
 
 

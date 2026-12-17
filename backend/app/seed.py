@@ -4,7 +4,7 @@ Creates:
 - 1 Admin account
 - 2 Viewer (Penonton) accounts
 - 3 Sample Movies
-- 2 Studios (each auto-generating seats A1..E8 = 40 seats)
+- 2 Studios (Studio 1: 5x8 = 40 seats, Studio 2: 4x6 = 24 seats; total 64 seats)
 - 4 Sample Showtimes
 """
 
