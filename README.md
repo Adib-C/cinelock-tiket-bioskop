@@ -6,6 +6,7 @@
 - **Anggota 3:** Aryasatya Anugra Suryono (`2902711894`)
 - **Anggota 4:** Daffa Syakib Putra Hendira (`2902698601`)
 - **Tema:** Tema A — Tiket Bioskop (*Kursi Rebutan & Hold 10 Menit*)
+- **Repository Git:** https://github.com/Adib-C/cinelock-tiket-bioskop
 
 CineLock adalah aplikasi web full-stack dengan pemisahan frontend dan backend melalui REST API (JSON) yang dirancang untuk menyelesaikan dua tantangan nyata pada sistem pemesanan tiket:
 1. **Race Condition (Kursi Rebutan):** Dua atau lebih penonton memilih kursi yang sama pada detik yang sama — tepat **satu** transaksi berhasil (`201 Created`), sementara lainnya ditolak dengan pesan jelas (`409 Conflict`). Dilindungi 3 lapis: transaksi ACID, fine-grained advisory lock per `(showtime_id, seat_id)` dalam urutan deterministik anti-deadlock, dan **Partial Unique Index** (`uq_active_showtime_seat`) di level database.
